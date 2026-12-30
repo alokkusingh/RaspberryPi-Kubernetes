@@ -1,20 +1,31 @@
-# RaspberryPi-Kubernetes
-Kubernetes cluster setup on Raspberry Pi 4B
+# Raspberry Pi Kubernetes
 
-## Raspberry Pi Information
-| Item | Information |
-| :---: | :---: |
-| Number of Pi Server | 2 |
-| Pi1 Hostname | jgte - static IP assigned by router (192.168.0.200) |
-| Pi2 Hostname | khbr - static IP assigned by router (192.168.0.201) |
-| CPU Architecture | ARM64 (not AMD64) |
-| Processor | 1.5GHz quad-core processors |
-| RAM | 8GB |
-| Disk | SanDisk MicroSD 32GB |
-| OS | Linux jgte 5.4.0-1041-raspi #45-Ubuntu SMP PREEMPT Thu Jul 15 01:17:56 UTC 2021 aarch64 aarch64 aarch64 GNU/Linux |
+Setup notes for a two-node MicroK8s cluster on Raspberry Pi 4B hardware. The instructions include historical OS and Kubernetes examples; verify current Ubuntu and MicroK8s support before using them on a new installation.
 
-## Table of contents
-<!-- TOC -->
+> **Before you begin:** Commands below use example hostnames, IP addresses, usernames, and versions. Adjust them for your network. Never commit Wi-Fi passwords, SSH private keys, Kubernetes join tokens, certificates, or access tokens. If a credential was committed previously, rotate it; removing it from the current file does not erase Git history.
+
+## Cluster overview
+
+| Node | Hostname | Example address | Hardware |
+| --- | --- | --- | --- |
+| Control plane | `jgte` | `192.168.0.200` | Raspberry Pi 4B, ARM64, quad-core 1.5 GHz, 8 GB RAM |
+| Worker | `khbr` | `192.168.0.201` | Raspberry Pi 4B, ARM64, quad-core 1.5 GHz, 8 GB RAM |
+
+The original installation used 32 GB SanDisk microSD cards. The recorded kernel and MicroK8s versions in later examples are historical; check compatibility and security support before installing those versions today.
+
+## Contents
+
+- [Prepare Raspberry Pi hardware](#prepare-raspberry-pi-hardware)
+- [Configure Ubuntu and networking](#configure-ubuntu-and-networking)
+- [Install MicroK8s](#install-microk8s)
+- [Configure remote `kubectl` access](#configure-remote-kubectl-access)
+- [Join a worker node](#join-a-worker-node)
+- [Configure Git and repository access](#configure-git-and-repository-access-on-the-node)
+- [Operate the cluster](#operate-the-cluster)
+- [Optional legacy Kafka and Dashboard examples](#optional-legacy-kafka-and-dashboard-examples)
+- [Additional troubleshooting commands](#additional-troubleshooting-commands)
+
+<!--
 * [RaspberryPi-Kubernetes](#raspberrypi-kubernetes)
   * [Raspberry Pi Information](#raspberry-pi-information)
   * [Table of contents](#table-of-contents)
@@ -124,39 +135,46 @@ Kubernetes cluster setup on Raspberry Pi 4B
 
 <!-- TOC -->
 
-## Raspberry Pi Setup
-### Prepare Boot Card
-Ubuntu Server Boot setup
+## Prepare Raspberry Pi hardware
+
+### Prepare the boot card
+
+Use the [Ubuntu Raspberry Pi installation guide](https://ubuntu.com/tutorials/how-to-install-ubuntu-on-your-raspberry-pi#2-prepare-the-sd-card) to select the Pi model, Ubuntu Server image, and storage device. In the imager settings, configure the wireless LAN and locale, and enable SSH with a user account.
+
 1. Choose Pi Version/OS/Storage
 2. EDIT SETTINGS
    1. GENERAL 
       1. Set wireless LAN setting
       2. Set locals setting
       3. Enable SSH and User: aloksingh
-```
-https://ubuntu.com/tutorials/how-to-install-ubuntu-on-your-raspberry-pi#2-prepare-the-sd-card
-```
----
-## Dev OS update
-### Add host entry
-Add below entry in `/etc/hosts`
-````
-192.168.1.200   jgte kubernetes
-192.168.1.201   khbr 
-````
+
+## Configure Ubuntu and networking
+
+### Configure local host names
+
+Add the control-plane and worker entries to `/etc/hosts` on the machine from which you run `kubectl`. The addresses below match the cluster overview; adjust them to your LAN.
+
 ```shell
-vim /etc/hosts
+sudoedit /etc/hosts
 ```
----
-## OS Setup
-### First Time Login
-xxx to be replaces by looking at the dynamic IP allocated for the Iefi interface
-```shell
-ssh aloksingh@192.168.1.xxx
+```text
+192.168.0.200   jgte kubernetes
+192.168.0.201   khbr
 ```
-### Enable Ethernet interface with Static IP
-Add below config in `/etc/netplan/50-cloud-init.yaml` to configure static IP for eth interface. You may leave Wifi config as is.
+
+### First login
+
+Connect using the address assigned by DHCP during initial setup, then configure the node's static address.
+
 ```shell
+ssh aloksingh@<node-dhcp-address>
+```
+
+### Configure the Ethernet interface
+
+Example Netplan configuration for the control-plane node at `192.168.0.200`. Choose addresses and gateway for your own network, and do not apply a config until you have verified it will not cut off your remote connection.
+
+```yaml
 network:
     version: 2
     renderer: networkd
@@ -164,41 +182,48 @@ network:
       eth0:
         dhcp4: no
         addresses:
-          - 192.168.1.200/24
+          - 192.168.0.200/24
         nameservers:
-          addresses: [8.8.8.8,8.8.8.4]
+          addresses: [8.8.8.8, 8.8.4.4]
         routes:
           - to: default
-            via: 192.168.1.1
+            via: 192.168.0.1
 ```
-### Enable Wifi interface with Static IP
-Add below config in `/etc/netplan/50-cloud-init.yaml` to configure static IP for wifi interface.
-```shell
+
+### Configure Wi-Fi (optional)
+
+Example only. Replace the SSID and password locally; do not commit real Wi-Fi credentials.
+
+```yaml
 network:
     version: 2
     wifis:
         renderer: networkd
         wlan0:
             access-points:
-                Alok_5GH:
-                    password: b885a9eea2d5fcfa6672ebca7bc92efcd64a2f5e51773f88c0fefd97b15682ea
+                YOUR_SSID:
+                    password: "<set-your-network-password>"
             dhcp4: false
             addresses:
-              - 192.168.1.201/24
+              - 192.168.0.201/24
             nameservers:
-              addresses: [8.8.8.8,8.8.8.4]
+              addresses: [8.8.8.8, 8.8.4.4]
             routes:
               - to: default
-                via: 192.168.1.1
+                via: 192.168.0.1
 ```
+
+Review the Netplan configuration before applying it:
+
 ```shell
 sudo netplan apply
 ```
-### Set Hostname
+
+### Set the hostname
 ```shell
 ssh aloksingh@jgte sudo -S hostnamectl set-hostname jgte 
 ```
-### Add User/Group
+### Create a user and group
 ```shell
 ssh aloksingh@jgte sudo -S groupadd -g 600 singh
 ```
@@ -215,12 +240,12 @@ ssh aloksingh@jgte sudo -S chown -R alok:singh /home/alok/
 ssh aloksingh@jgte sudo -S passwd alok
 ```
 ---
-### Add user to sudor group
+### Grant sudo access
 ```shell
 ssh aloksingh@jgte sudo -S usermod -aG sudo alok 
 ```
 ---
-### Create Password-less SSH Login
+### Set up SSH key access
 ```shell
 ssh-keygen
 ```
@@ -229,17 +254,17 @@ Note: Skip keygen if you want to reuse the key pair
 cat ~/.ssh/id_rsa.pub | ssh alok@jgte "mkdir -p ~/.ssh && cat >>  ~/.ssh/authorized_keys"
 ```
 ---
-### Install Net Tools
+### Install network utilities
 ```shell
 ssh alok@jgte sudo -S apt install net-tools
 ```
 ---
-### Install Snap Package Manager
+### Install Snap
 ```shell
 ssh alok@jgte sudo -S apt install snapd
 ```
 ---
-### OS Configs
+### Configure OS settings
 Enable IP forward
 ````
 net.ipv4.ip_forward=1
@@ -252,22 +277,24 @@ Set Timezone
 ssh alok@jgte sudo timedatectl set-timezone Asia/Kolkata
 ```
 ---
-## Docker
-### Install Docker Daemon
+## Optional Docker configuration (legacy)
+
+MicroK8s uses its own container runtime; install Docker only if another workload or tool on the node requires it.
+### Install the Docker daemon (only if needed)
 ```shell
 ssh alok@jgte curl -fsSL https://get.docker.com -o get-docker.sh
 ```
 ```shell
 ssh alok@jgte sh get-docker.sh
 ```
-### Add user in group
+### Add the user to the Docker group
 ```shell
 ssh alok@jgte sudo -S groupadd docker
 ```
 ```shell
 ssh alok@jgte sudo -S usermod -a -G docker alok
 ```
-### Update Config
+### Configure Docker
 Add below in `/etc/docker/daemon.json`
 ````
 {
@@ -283,8 +310,8 @@ Add below in `/etc/docker/daemon.json`
 ssh alok@jgte sudo nano /etc/docker/daemon.json
 ```
 ---
-## Microk8s
-### Preparation
+## Install MicroK8s
+### Prepare kernel cgroups
 Add below line in file `/boot/firmware/cmdline.txt` (add in the same line from start)
 ````
 cgroup_enable=memory cgroup_memory=1
@@ -293,12 +320,13 @@ cgroup_enable=memory cgroup_memory=1
 ssh alok@jgte sudo -S nano /boot/firmware/cmdline.txt
 ```
 ---
-### Installation
+### Install MicroK8s
 ```shell
-ssh alok@jgte sudo -S snap install microk8s --channel=1.25/stable --classic
+ssh alok@jgte sudo snap install microk8s --channel=1.25/stable --classic
 ```
-### Add user in group
-By adding user in microk8s group, user will have full access to the cluster 
+### Add the user to the MicroK8s group
+
+Members of the `microk8s` group have administrative access to the cluster; grant membership only to trusted operators.
 ```shell
 ssh alok@jgte sudo -S usermod -a -G microk8s alok
 ```
@@ -307,34 +335,36 @@ ssh alok@jgte sudo -S chown -f -R alok ~/.kube
 ```
 ---
 ### Setup
-#### Create `kubectl` alias
+#### Create a `kubectl` alias
 ```shell
 ssh alok@jgte sudo -S snap alias microk8s.kubectl kubectl
 ```
 ---
-#### Start Microk8s
+#### Start MicroK8s
 ```shell
-ssh alok@jgte -S microk8s.start
+ssh alok@jgte sudo microk8s.start
 ```
 ---
 #### Enable DNS
 ```shell
-ssh alok@jgte -S microk8s enable dns
+ssh alok@jgte sudo microk8s enable dns
 ```
 -----
 #### Enable Ingress
-Enable Nginx Ingress Controller. This will deploy a daemonset nginx-ingress-microk8s-controller.
+
+Enable the Nginx Ingress Controller. This deploys the MicroK8s ingress controller.
+
 ```shell
-ssh alok@jgte -S microk8s enable ingress
+ssh alok@jgte sudo microk8s enable ingress
 ```
 -----
 #### Enable RBAC
 ```shell
-ssh alok@jgte microk8s enable rbac
+ssh alok@jgte sudo microk8s enable rbac
 ```
 ---
-### Create Remote User - `alok`
-#### Create CSR for user `alok` and copy to Kubernetes master node
+### Configure remote `kubectl` access
+#### Create a CSR for `alok` and copy it to the control-plane node
 ```shell
 cd ~/cert/k8s
 openssl genrsa -out alok.key 2048
@@ -342,37 +372,37 @@ openssl req -new -key alok.key -out alok-csr.pem -subj "/CN=alok/O=home-stack/O=
 ssh alok@jgte mkdir cert
 scp alok-csr.pem alok@jgte:cert/
 ```
-#### Sign User CSR on master node
+#### Sign the user CSR on the control-plane node
 ```shell
 ssh alok@jgte "openssl x509 -req -in ~/cert/alok-csr.pem -CA /var/snap/microk8s/current/certs/ca.crt -CAkey /var/snap/microk8s/current/certs/ca.key -CAcreateserial -out ~/cert/alok-crt.pem -days 365"
 ```
-#### Copy Signed User Certificate to local server
+#### Copy the signed user certificate to the client
 ```shell
 scp alok@jgte:cert/alok-crt.pem ~/cert/k8s
 ```
-#### Copy CA Certificate to local server
+#### Copy the CA certificate to the client
 ```shell
 scp alok@jgte:/var/snap/microk8s/current/certs/ca.crt ~/cert/k8s
 ```
-#### Create User Credentials - `alok`
+#### Configure `alok` credentials
 ```shell
-kubectl config set-credentials alok --client-certificate=/Users/aloksingh/cert/k8s/alok-crt.pem --client-key=/Users/aloksingh/cert/k8s/alok.key --embed-certs=true
+kubectl config set-credentials alok --client-certificate="$HOME/cert/k8s/alok-crt.pem" --client-key="$HOME/cert/k8s/alok.key" --embed-certs=true
 ```
 ---
-#### Create Cluster - `home-cluster`
+#### Configure the `home-cluster` cluster entry
 ```shell
-kubectl config set-cluster home-cluster --server=https://kubernetes:16443 --certificate-authority=/Users/aloksingh/cert/k8s/ca.crt --embed-certs=true
+kubectl config set-cluster home-cluster --server=https://kubernetes:16443 --certificate-authority="$HOME/cert/k8s/ca.crt" --embed-certs=true
 ```
-#### Bind User `alok` Context to Cluster `home-cluster` - `alok-home`
+#### Create the `alok-home` context
 ```shell
 kubectl config set-context alok-home --cluster=home-cluster --namespace=home-stack --user alok
 ```
-#### Use the context - `alok-home`
+#### Select the context
 ```shell
 kubectl config use-context alok-home
 ```
 ---
-### Setup Worker Node (not control plane HA)
+## Join a worker node
 #### Prerequisites
 1. OS Setup
 2. User Setup
@@ -386,8 +416,9 @@ sudo microk8s.add-node
 ```
 From worker node
 ```shell
-microk8s join 192.168.1.200:25000/01fd669b595c650e243ac70c02eb3b54/d2301359744a --worker
+sudo microk8s join <control-plane-ip>:25000/<join-token> --worker
 ```
+Generate a fresh join command on the control-plane node with `sudo microk8s.add-node`; treat its token as a secret and do not reuse a token copied from old documentation.
 #### Leave cluster
 ```shell
 sudo microk8s.leave
@@ -407,7 +438,7 @@ Check if all pod ports (across nodes) are reachable
 kubectl get pod --namespace home-stack -o json | jq .items[].status.podIP -r | fping
 ```
 ---
-## Git
+## Configure Git and repository access on the node
 ### Configure Git
 ```shell
 ssh alok@jgte "git config --global user.email alok.ku.singh@gmail.com"
@@ -426,166 +457,107 @@ ssh alok@jgte "mkdir data/git"
 ssh alok@jgte "cd data/git; git clone git@github.com:alokkusingh/BankStatements.git"
 ```
 
-### Micro8s operation commands
-| Command Description | Command |
-| :---: | :--- |
-| Start Kubernetes services| ``microk8s.start`` |
-| The status of services| ``microk8s.inspect`` |
-| Stop all Kubernetes services| ``microk8s.stop`` |
-| Status of the cluster| ``microk8s.kubectl cluster-info`` |
-| Set up DNS microk8s enable dns| ``microk8s enable dns`` |
+### MicroK8s operation commands
+| Command | Example |
+| --- | --- |
+| Start MicroK8s | `sudo microk8s start` |
+| Check cluster status | `sudo microk8s status --wait-ready` |
+| Stop MicroK8s | `sudo microk8s stop` |
+| Inspect the cluster | `sudo microk8s inspect` |
+| Check Kubernetes API | `kubectl cluster-info` |
 
 
-## Kubernetes Setup
-### Node Cluster Setup
+## Operate the cluster
+
+### Node and cluster commands
 | Command Description | Command |
 | :---: | :--- |
 | Add Master Node| ``sudo microk8s.add-node`` |
-| Add a Slave Node| ``microk8s join 192.168.0.200:25000/201afbfc67544696d01eed22a56d5030/4496beb91a5d`` |
+| Join a worker | Generate a fresh command on the control plane with `sudo microk8s.add-node`; keep its token private. |
 | Node List| ``kubectl get nodes`` |
 | Remove Node by Master| ``sudo microk8s remove-node <node name>`` |
 | Leave Node by Slave| ``sudo microk8s.leave`` |
 
 
-### Setup Deployments - Kafka Cluster Setup
-#### Create Namespaces
-	kubectl apply -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/namespace-kafka.yaml
+## Optional legacy Kafka and Dashboard examples
 
-#### Create Netwrok policy
-	kubectl apply -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/kafka-networkpolicy.yaml
+These examples use older Kubernetes Dashboard and Kafka manifests from another repository. Review the upstream manifests, image versions, namespace, and security settings before applying them; avoid granting `cluster-admin` to a dashboard account on an exposed cluster.
 
-#### Create Zookeeper - Pod/Deployment/Service
-	kubectl apply --validate=true --dry-run=client --filename=https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/zookeeper-cluster.yaml
-#####
-	kubectl apply -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/zookeeper-cluster.yaml  --namespace=kafka-cluster
+### Create namespaces
+	kubectl apply -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/namespace-kafka.yaml
+
+### Create network policy
+	kubectl apply -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/kafka-networkpolicy.yaml
+
+### Create ZooKeeper
+	kubectl apply --validate=true --dry-run=client --filename=https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/zookeeper-cluster.yaml
+	kubectl apply -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/zookeeper-cluster.yaml --namespace=kafka-cluster
 	
-##### In case want to delete
-	kubectl delete -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/zookeeper-cluster.yaml  --namespace=kafka-cluster
+#### Delete ZooKeeper resources
+	kubectl delete -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/zookeeper-cluster.yaml --namespace=kafka-cluster
 
-#### Create Kafka Broker - Pod/Deployment/Service
-	kubectl apply --validate=true --dry-run=client --filename=https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/kafka-cluster.yaml 
-#####
-	kubectl apply -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/kafka-cluster.yaml  --namespace=kafka-cluster
+### Create the Kafka broker
+	kubectl apply --validate=true --dry-run=client --filename=https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/kafka-cluster.yaml
+	kubectl apply -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/kafka-cluster.yaml --namespace=kafka-cluster
 
-##### In case want to delete
-	kubectl delete -f https://github.com/alokkusingh/kafka-experimental/blob/master/yaml/kafka-cluster.yaml  --namespace=kafka-cluster
+#### Delete Kafka resources
+	kubectl delete -f https://raw.githubusercontent.com/alokkusingh/kafka-experimental/master/yaml/kafka-cluster.yaml --namespace=kafka-cluster
 
-#### Setup Kubernetes Dashboard
-	kubectl apply -f https://raw.githubusercontent.com/kubernetes/dashboard/v2.3.1/aio/deploy/recommended.yaml
-#####
-	kubectl get svc -n kubernetes-dashboard
-##### Change service type to LoadBalancer to access the dashboard externally
+### Set up Kubernetes Dashboard
+
+Use the [current Kubernetes Dashboard deployment instructions](https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/). After installation, inspect the Service:
+
+```shell
+kubectl get svc -n kubernetes-dashboard
+```
+#### Change service type to LoadBalancer
 	kubectl edit svc -n kubernetes-dashboard kubernetes-dashboard
 
 		spec:
 		  type: LoadBalancer	# this has to be changed to LoadBalancer to access the dashboard externally 
 
-##### Work arround for configuring Netwrok Load Balancing
+#### Configure external load balancing
 Kubernetes does not offer an implementation of network load balancers (Services of type LoadBalancer) for bare-metal clusters. If you’re not running Kubernetes on a supported IaaS platform (GCP, AWS, Azure…), LoadBalancers will remain in the “pending” state indefinitely when created.
 
 Bare-metal cluster operators are left with two lesser tools to bring user traffic into their clusters, “NodePort” and “externalIPs” services.
 
 For LoadBalancer service type we left with 2 choices:
-###### Hard code the Node IPs - as below
+##### Set a node external IP (manual option)
 	kubectl edit svc -n kubernetes-dashboard kubernetes-dashboard
 
 		spec:
 		  type: LoadBalancer	# this has to be changed to LoadBalancer to access the dashboard externally 
 		  externalIPs:
 		  - 192.168.0.200		# this is needed because public IP cant be assigned automaic
-###### Use one of the LoadBalancer implemented to olve this burpose. One of them is MetaLib.
-MetalLB (https://metallb.universe.tf) aims to redress this imbalance by offering a network load balancer implementation that integrates with standard network equipment, so that external services on bare-metal clusters also “just work” as much as possible.
+##### Use MetalLB (preferred for bare-metal clusters)
+[MetalLB](https://metallb.io/) provides a network load-balancer implementation for bare-metal clusters.
 
-##### Crete Service Account for Dashboard Login
-	kubectl create serviceaccount dashboard -n kafka-cluster
-	
-##### Assign Role to Service Account
-	kubectl create clusterrolebinding dashboard-admin -n kafka-cluster --clusterrole=cluster-admin --serviceaccount=kafka-cluster:dashboard
+#### Dashboard access and permissions
 
-##### Get Dashboard Login Admin Credential
-	kubectl get secrets -n kafka-cluster
-#####
-	kubectl get secret dashboard-token-bspqw -n kafka-cluster -o jsonpath="{.data.token}" | base64 --decode
-
-https://jgte
+Do not use the historical `cluster-admin` binding or long-lived token workflow for an exposed dashboard. Follow the current Kubernetes Dashboard documentation and configure least-privilege access; treat any login token as a secret.
 
 ![alt text](https://github.com/alokkusingh/RaspberryPi-Kubernetes/blob/master/media/k-dbd-rs.png?raw=true "Kubernetes Dashboard")
 
 
-## Misc Commands
-https://kubernetes.io/docs/reference/generated/kubectl/kubectl-commands#port-forward
+## Additional troubleshooting commands
 
-	kubectl api-resources
-###
-	kubectl explain pods
-###
-	kubectl describe secret
-###
-	sudo microk8s inspect
-###
-	kubectl get all --namespace=kafka-cluster
-###
-	kubectl get namespaces
-###	
-	kubectl get networkpolicy --namespace=kafka-cluster
-###
-	kubectl top node
-###
-	kubectl top pod --namespace=kafka-cluster
-###
-	kubectl apply --validate=true --dry-run=client --filename=yaml/zookeeper-cluster.yaml 
-###
-	kubectl apply -f yaml/zookeeper-cluster.yaml  --namespace=kafka-cluster
-###
-	kubectl delete -f yaml/zookeeper-cluster.yaml  --namespace=kafka-cluster
-###
-	kubectl get all --namespace=kafka-cluster
-###
-	kubectl get events --namespace=kafka-cluster
-###
-	kubectl describe pod pod/zookeeper-deployment-65487b964b-ls6cg
-###
-	kubectl get pod/zookeeper-deployment-65487b964b-ls6cg -o yaml --namespace=kafka-cluster
-###
-	kubectl logs pod/zookeeper-deployment-7549748b46-x65fp zookeeper --namespace=kafka-cluster
-###
-	kubectl logs --previous pod/zookeeper-deployment-7549748b46-jvvqk zookeeper --namespace=kafka-cluster
-###
-	kubectl describe pod/zookeeper-deployment-65cb748c5c-fv545 --namespace=kafka-cluster
-###
-	kubectl exec -it pod/zookeeper-deployment-7549748b46-9n9kb bash --namespace=kafka-cluster
-	apt-get update
-	apt-get install iputils-ping
-	apt-get install net-tools
-###
-	kubectl apply --validate=true --dry-run=client --filename=yaml/kafka-cluster.yaml 
-###
-	kubectl apply -f yaml/kafka-cluster.yaml  --namespace=kafka-cluster
-###
-	kubectl delete -f yaml/kafka-cluster.yaml  --namespace=kafka-cluster
-###
-	kubectl logs pod/kafka-b8bdd7bc8-w2qq4 kafka --namespace=kafka-cluster
-###
-	kubectl exec -it pod/kafka-deployment-86559574cc-jpxwq bash --namespace=kafka-cluster
-###	
-	apt-get update
-###
-	kubectl cluster-info dump --namespace=kafka-cluster
-###
-	kubectl apply --validate=true --dry-run=client --filename=yaml/nginx-cluster.yaml
-###
-	kubectl apply -f yaml/nginx-cluster.yaml  --namespace=kafka-cluster
-###
-	kubectl delete -f yaml/nginx-cluster.yaml --namespace=kafka-cluster
-###
-	kubectl logs pod/nginx-deployment-6d9d878b78-tst2b nginx --namespace=kafka-cluster
-###
-	kubectl exec -it pod/nginx-6d9d878b78-kqlfb bash --namespace=kafka-cluster
-###	
-	nc -vz zookeeper-service 2181 -w 10
-###
-	kubectl get ep nginx-service --namespace=kafka-cluster
-###
-	kubectl describe svc nginx-service --namespace=kafka-cluster
-###
-	kubectl get pods --show-labels --namespace=kafka-cluster
+See the [`kubectl` command reference](https://kubernetes.io/docs/reference/kubectl/).
+
+Run these commands after confirming the current context and namespace:
+
+```shell
+kubectl config current-context
+kubectl get nodes -o wide
+kubectl get namespaces
+kubectl get all --namespace home-stack
+kubectl get events --namespace home-stack --sort-by=.metadata.creationTimestamp
+kubectl get pods --namespace home-stack --show-labels
+kubectl describe pod <pod-name> --namespace home-stack
+kubectl logs <pod-name> --namespace home-stack
+kubectl logs <pod-name> --previous --namespace home-stack
+kubectl top nodes
+kubectl top pods --namespace home-stack
+sudo microk8s inspect
+```
+
+Use the actual pod name returned by `kubectl get pods`; do not rely on names copied from an old cluster snapshot. Before applying a manifest, validate it with `kubectl apply --dry-run=client -f <manifest.yaml>` and inspect the diff or rendered resources.
